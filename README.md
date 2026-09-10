@@ -15,6 +15,7 @@ OpenAI's native "Export data" feature doesn't work for Team or Business workspac
 ## What it does
 
 - **Export this chat** — downloads the currently open conversation as a `.md` (Markdown) file
+- **Export this project** — when you're on a ChatGPT **project** page, downloads every conversation in that project, one by one, with a progress bar
 - **Export all chats** — loops through every chat visible in your sidebar and downloads them one by one, with a progress bar
 
 Exported files open in any text editor, Notion, Obsidian, or Markdown viewer.
@@ -54,7 +55,8 @@ If you already had ChatGPT open, close and reopen that tab. The extension needs 
 1. Go to [chatgpt.com](https://chatgpt.com) and log into your workspace account
 2. Click the extension icon in your toolbar
 3. To export a single chat: open it, then click **Export this chat**
-4. To export everything: scroll to the bottom of your sidebar first (to load all chats), then click **Export all chats**
+4. To export a project: open the project, scroll its chat list to the bottom (to load all of them), then click **Export this project**
+5. To export everything: scroll to the bottom of your sidebar first (to load all chats), then click **Export all chats**
 
 > **Keep the ChatGPT tab active and in the foreground while exporting.** The extension navigates through your chats automatically — switching tabs or closing the window will interrupt the process.
 
