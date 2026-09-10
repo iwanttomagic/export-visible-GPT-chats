@@ -3,7 +3,7 @@
   "name": "ChatGPT Workspace Exporter",
   "version": "1.0",
   "description": "Export all ChatGPT conversations to Markdown files",
-  "permissions": ["downloads", "scripting", "activeTab"],
+  "permissions": ["downloads", "scripting", "activeTab", "storage"],
   "host_permissions": ["https://chatgpt.com/*", "https://chat.openai.com/*"],
   "action": {
     "default_popup": "popup.html",
@@ -12,6 +12,9 @@
       "48": "icon.png",
       "128": "icon.png"
     }
+  },
+  "background": {
+    "service_worker": "background.js"
   },
   "content_scripts": [
     {

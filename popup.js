@@ -4,7 +4,9 @@ const progressWrap = document.getElementById('progressWrap');
 const progressFill = document.getElementById('progressFill');
 const progressCount = document.getElementById('progressCount');
 const exportCurrentBtn = document.getElementById('exportCurrentBtn');
+const exportProjectBtn = document.getElementById('exportProjectBtn');
 const exportAllBtn = document.getElementById('exportAllBtn');
+const pauseBtn = document.getElementById('pauseBtn');
 const stopBtn = document.getElementById('stopBtn');
 
 let progressInterval = null;
@@ -19,9 +21,18 @@ function setStatus(text, type = 'idle') {
 
 function setExporting(active) {
   exportCurrentBtn.disabled = active;
+  exportProjectBtn.disabled = active;
   exportAllBtn.disabled = active;
   stopBtn.style.display = active ? 'flex' : 'none';
+  pauseBtn.style.display = active ? 'flex' : 'none';
+  if (active) setPauseLabel(false);
   progressWrap.classList.toggle('visible', active);
+}
+
+const PAUSE_ICON = '<svg viewBox="0 0 16 16" fill="none"><rect x="4" y="3" width="3" height="10" rx="1" fill="currentColor"/><rect x="9" y="3" width="3" height="10" rx="1" fill="currentColor"/></svg>';
+const RESUME_ICON = '<svg viewBox="0 0 16 16" fill="none"><path d="M5 3.5v9l7-4.5-7-4.5z" fill="currentColor"/></svg>';
+function setPauseLabel(paused) {
+  pauseBtn.innerHTML = (paused ? RESUME_ICON : PAUSE_ICON) + `<span class="btn-label">${paused ? 'Resume' : 'Pause'}</span>`;
 }
 
 async function getActiveTab() {
@@ -31,7 +42,14 @@ async function getActiveTab() {
 
 async function sendToContent(action, data = {}) {
   const tab = await getActiveTab();
-  return chrome.tabs.sendMessage(tab.id, { action, ...data });
+  try {
+    return await chrome.tabs.sendMessage(tab.id, { action, ...data });
+  } catch (e) {
+    // Content script isn't live in the tab (extension reloaded, or in-app SPA
+    // navigation) — inject it, then retry the message once.
+    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['content.js'] });
+    return await chrome.tabs.sendMessage(tab.id, { action, ...data });
+  }
 }
 
 exportCurrentBtn.addEventListener('click', async () => {
@@ -52,68 +70,129 @@ exportCurrentBtn.addEventListener('click', async () => {
   exportCurrentBtn.disabled = false;
 });
 
-exportAllBtn.addEventListener('click', async () => {
+exportAllBtn.addEventListener('click', () => {
   setStatus('Scanning sidebar for chats...', 'active');
-  setExporting(true);
+  startJob('all');
+});
 
-  try {
-    // First get the list so we can show total
-    const listResult = await sendToContent('getChatList');
-    const total = listResult?.chats?.length || 0;
-
-    if (!total) {
-      setStatus('No chats found. Navigate to chatgpt.com and scroll the sidebar to load chats.', 'error');
-      setExporting(false);
-      return;
-    }
-
-    setStatus(`Starting export of ${total} chats...`, 'active');
-
-    // Start progress polling
-    progressInterval = setInterval(async () => {
-      try {
-        const progress = await sendToContent('getProgress');
-        if (progress && progress.total > 0) {
-          const pct = Math.round((progress.current / progress.total) * 100);
-          progressFill.style.width = `${pct}%`;
-          progressCount.textContent = `${progress.current} / ${progress.total}`;
-          setStatus(`Exporting chat ${progress.current} of ${progress.total}...`, 'active');
-        }
-      } catch (e) {}
-    }, 600);
-
-    const result = await sendToContent('exportAll');
-    clearInterval(progressInterval);
-
-    if (result?.success) {
-      const s = result.results.success.length;
-      const f = result.results.failed.length;
-      progressFill.style.width = '100%';
-      progressCount.textContent = `${s} / ${s + f}`;
-      setStatus(`✓ Done! ${s} exported${f ? `, ${f} skipped` : ''}.`, 'success');
-    } else {
-      setStatus(result?.error || 'Export failed.', 'error');
-    }
-  } catch (e) {
-    clearInterval(progressInterval);
-    setStatus('Error: make sure you are on chatgpt.com with chats visible.', 'error');
-  }
-
-  setExporting(false);
+exportProjectBtn.addEventListener('click', () => {
+  setStatus('Scanning this project for chats...', 'active');
+  startJob('project');
 });
 
 stopBtn.addEventListener('click', async () => {
   clearInterval(progressInterval);
-  await sendToContent('stopExport');
+  const { exportJob } = await chrome.storage.local.get('exportJob');
+  if (exportJob) await chrome.storage.local.set({ exportJob: { ...exportJob, active: false } });
+  await sendToContent('stopExport').catch(() => {});
   setExporting(false);
-  setStatus('Export stopped.', 'idle');
+  setStatus('Export stopped after the current chat.', 'idle');
 });
 
-// Check we're on the right page on open
-getActiveTab().then(tab => {
+pauseBtn.addEventListener('click', async () => {
+  const { exportJob } = await chrome.storage.local.get('exportJob');
+  if (!exportJob || !exportJob.active) return;
+  const nowPaused = !exportJob.userPaused;
+  await chrome.storage.local.set({ exportJob: { ...exportJob, userPaused: nowPaused } });
+  setPauseLabel(nowPaused);
+  if (nowPaused) {
+    setStatus('Pausing after the current chat…', 'idle');
+  } else {
+    setStatus('Resuming…', 'active');
+    // Nothing is running while paused, so re-kick the engine in the tab.
+    sendToContent('resumeExport').catch(() => {});
+  }
+});
+
+// Starts a storage-driven export job. The tab then navigates through each chat,
+// so progress is tracked from chrome.storage rather than the content script.
+async function startJob(kind) {
+  setExporting(true);
+  try {
+    if (kind === 'project') {
+      const info = await sendToContent('getProjectInfo');
+      if (!info?.isProject) {
+        setStatus('Open a project page first (its URL contains /g/g-p-...), then reopen this.', 'error');
+        setExporting(false);
+        return;
+      }
+      const list = await sendToContent('getProjectChatList');
+      if (!list?.chats?.length) {
+        setStatus('No project chats found. Scroll the project list to load them, then try again.', 'error');
+        setExporting(false);
+        return;
+      }
+      setStatus(`Starting export of ${list.chats.length} chats...`, 'active');
+    } else {
+      const list = await sendToContent('getChatList');
+      if (!list?.chats?.length) {
+        setStatus('No chats found. Scroll the sidebar to load chats, then try again.', 'error');
+        setExporting(false);
+        return;
+      }
+      setStatus(`Starting export of ${list.chats.length} chats...`, 'active');
+    }
+
+    await chrome.storage.local.set({ exportJob: null, exportLastResult: null });
+    trackJob();
+    // The tab will navigate away, so the reply may never arrive — ignore it.
+    sendToContent(kind === 'project' ? 'exportProject' : 'exportAll').catch(() => {});
+  } catch (e) {
+    setStatus('Error: make sure you are on chatgpt.com.', 'error');
+    setExporting(false);
+  }
+}
+
+// Polls the job in chrome.storage so progress survives the tab's reloads and a
+// reopened popup keeps showing live progress and the final result.
+function trackJob() {
+  clearInterval(progressInterval);
+  progressInterval = setInterval(async () => {
+    const { exportJob, exportLastResult } = await chrome.storage.local.get(['exportJob', 'exportLastResult']);
+    if (!exportJob) return;
+    if (exportJob.active) {
+      const cur = Math.min(exportJob.index + 1, exportJob.total);
+      const pct = Math.round((cur / exportJob.total) * 100);
+      progressFill.style.width = `${pct}%`;
+      progressCount.textContent = `${cur} / ${exportJob.total}`;
+      setPauseLabel(!!exportJob.userPaused);
+      if (exportJob.userPaused) {
+        setStatus(`Paused at chat ${cur} of ${exportJob.total} — click Resume to continue.`, 'idle');
+      } else if (exportJob.paused) {
+        setStatus(`Rate-limited by ChatGPT — waiting a few minutes, then resuming (chat ${cur} of ${exportJob.total})…`, 'active');
+      } else {
+        setStatus(`Exporting chat ${cur} of ${exportJob.total} — keep this tab open.`, 'active');
+      }
+    } else {
+      clearInterval(progressInterval);
+      const r = exportLastResult;
+      if (r) {
+        progressFill.style.width = '100%';
+        progressCount.textContent = `${r.success} / ${r.success + r.failed}`;
+        setStatus(`✓ Done! ${r.success} exported${r.failed ? `, ${r.failed} skipped` : ''}.`, 'success');
+      } else {
+        setStatus('Export complete.', 'success');
+      }
+      setExporting(false);
+    }
+  }, 600);
+}
+
+// Check we're on the right page on open, and restore progress if an export is
+// already running (e.g. the popup was closed and reopened mid-export).
+getActiveTab().then(async tab => {
   if (!tab?.url?.includes('chatgpt.com') && !tab?.url?.includes('chat.openai.com')) {
     setStatus('Navigate to chatgpt.com first, then reopen this.', 'error');
     exportCurrentBtn.disabled = true;
+    exportProjectBtn.disabled = true;
     exportAllBtn.disabled = true;
+    return;
+  }
+
+  // Restore progress if an export job is running in the tab (popup was reopened).
+  const { exportJob } = await chrome.storage.local.get('exportJob');
+  if (exportJob && exportJob.active) {
+    setExporting(true);
+    trackJob();
   }
 });
